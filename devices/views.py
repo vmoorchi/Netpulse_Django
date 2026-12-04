@@ -1,3 +1,49 @@
+from django.db.models import Q
 from django.shortcuts import render
 
-# Create your views here.
+from .models import Device
+
+
+def dashboard(request):
+    context = {
+        "total_devices": Device.objects.count(),
+        "online_devices": Device.objects.filter(status=Device.Status.ONLINE).count(),
+        "offline_devices": Device.objects.filter(status=Device.Status.OFFLINE).count(),
+        "location_count": (
+            Device.objects.values("location").distinct().count()
+        ),
+    }
+    return render(request, "devices/dashboard.html", context)
+
+
+def device_list(request):
+    search_query = request.GET.get("q", "").strip()
+    device_type = request.GET.get("device_type", "")
+    status = request.GET.get("status", "")
+
+    devices = Device.objects.all()
+    if search_query:
+        devices = devices.filter(
+            Q(device_name__icontains=search_query)
+            | Q(device_id__icontains=search_query)
+            | Q(ip_address__icontains=search_query)
+            | Q(location__icontains=search_query)
+        )
+    if device_type in Device.DeviceType.values:
+        devices = devices.filter(device_type=device_type)
+    else:
+        device_type = ""
+    if status in Device.Status.values:
+        devices = devices.filter(status=status)
+    else:
+        status = ""
+
+    context = {
+        "devices": devices.order_by("device_id"),
+        "search_query": search_query,
+        "selected_type": device_type,
+        "selected_status": status,
+        "device_types": Device.DeviceType.choices,
+        "statuses": Device.Status.choices,
+    }
+    return render(request, "devices/device_list.html", context)

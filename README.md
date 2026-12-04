@@ -1,8 +1,8 @@
 # NetPulse Django Backend and Admin
 
 This is an independent Django implementation of the NetPulse network-monitoring
-scenario. It uses Django's default SQLite database and the built-in Django
-Admin for device management.
+scenario. It uses Django's default SQLite database, a server-rendered frontend,
+and the built-in Django Admin for device management.
 
 ## Requirements
 
@@ -39,8 +39,19 @@ Run the application checks and tests:
 
 ```powershell
 python manage.py check
-python manage.py test devices
+python manage.py test
 ```
+
+Start the application locally at `http://127.0.0.1:8085/`:
+
+```powershell
+python manage.py runserver 127.0.0.1:8085
+```
+
+The frontend routes are `/` for the overview dashboard, `/devices/` for the
+searchable inventory, and `/admin/` for Django Admin. The dashboard counts
+devices, their statuses, and distinct locations from the database. Inventory
+search and type/status filters are read-only GET requests.
 
 Create and apply database migrations:
 
@@ -95,7 +106,17 @@ Start the development server and open the admin site:
 python manage.py runserver
 ```
 
-Visit <http://127.0.0.1:8000/admin/> and sign in with the superuser you created.
+Visit <http://127.0.0.1:8085/admin/> and sign in with the superuser you created.
 The Devices section provides Django Admin's default create, view, update, and
 delete functionality, along with ID ordering, search by device ID/name/IP, and
 filters for device type and status.
+
+The frontend's Add Device button opens Django Admin's device creation form.
+
+## Django MTV request flow
+
+Django follows the Model-Template-View pattern: **browser -> URL -> view ->
+model/ORM -> SQLite -> template -> browser**. The URL configuration routes the
+request to a view; the view reads model data through the ORM; Django queries
+SQLite; then the view renders a template with the results and returns the
+HTML response to the browser.
