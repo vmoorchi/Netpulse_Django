@@ -1,10 +1,15 @@
-from django.test import TestCase
+from io import StringIO
+from ipaddress import ip_address, ip_network
 
 from django.contrib import admin
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
+from django.test import TestCase
 from django.urls import reverse
 
 from .admin import DeviceAdmin
+from .management.commands.seed_devices import SEED_DEVICES
 from .models import Device
 
 
@@ -163,3 +168,88 @@ class DeviceFrontendTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.context["devices"]), 0)
         self.assertContains(response, "No devices found")
+
+
+class SeedDevicesTests(TestCase):
+    def run_seed(self):
+        output = StringIO()
+        call_command("seed_devices", stdout=output)
+        return output.getvalue()
+
+    def test_seed_is_idempotent_and_matches_required_distribution(self):
+        self.assertIn("Created: 15; existing: 0; current total: 15.", self.run_seed())
+        self.assertIn("Created: 0; existing: 15; current total: 15.", self.run_seed())
+        self.assertEqual(Device.objects.count(), 15)
+        for device_type in Device.DeviceType.values:
+            self.assertEqual(Device.objects.filter(device_type=device_type).count(), 5)
+        self.assertEqual(Device.objects.filter(status=Device.Status.ONLINE).count(), 11)
+        self.assertEqual(Device.objects.filter(status=Device.Status.OFFLINE).count(), 4)
+        self.assertEqual(
+            set(Device.objects.values_list("location", flat=True)),
+            {"Chennai", "Bengaluru", "Hyderabad", "Coimbatore", "Mumbai"},
+        )
+        private_ranges = tuple(
+            ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+        )
+        for address in Device.objects.values_list("ip_address", flat=True):
+            self.assertTrue(any(ip_address(address) in network for network in private_ranges))
+
+    def test_seed_preserves_existing_matching_and_unrelated_records(self):
+        existing = Device.objects.create(
+            device_id=SEED_DEVICES[0][0],
+            device_name="Learner's router",
+            device_type=Device.DeviceType.SERVER,
+            ip_address="192.168.20.25",
+            status=Device.Status.OFFLINE,
+            location="Learner lab",
+        )
+        unrelated = Device.objects.create(
+            device_id="LEARNER-1",
+            device_name="Learner's switch",
+            device_type=Device.DeviceType.SWITCH,
+            ip_address="192.168.20.26",
+            location="Learner lab",
+        )
+        before = list(Device.objects.filter(pk__in=[existing.pk, unrelated.pk]).order_by("pk").values())
+
+        self.assertIn("Created: 14; existing: 1; current total: 16.", self.run_seed())
+        self.assertEqual(
+            list(Device.objects.filter(pk__in=[existing.pk, unrelated.pk]).order_by("pk").values()),
+            before,
+        )
+
+    def test_seeded_dashboard_and_inventory_filters(self):
+        self.run_seed()
+        dashboard = self.client.get(reverse("dashboard"))
+        self.assertEqual(
+            [dashboard.context[key] for key in ("total_devices", "online_devices", "offline_devices", "location_count")],
+            [15, 11, 4, 5],
+        )
+        inventory = self.client.get(
+            reverse("device_list"),
+            {"q": "hyderabad", "device_type": "Server", "status": "Offline"},
+        )
+        self.assertEqual(inventory.status_code, 200)
+        self.assertEqual(
+            list(inventory.context["devices"].values_list("device_id", flat=True)),
+            ["NP-SRV-HYD-01"],
+        )
+        self.assertContains(inventory, f'href="{reverse("admin:devices_device_add")}"')
+
+    def test_admin_search_type_status_filters_and_add_page(self):
+        self.run_seed()
+        user = get_user_model().objects.create_superuser(
+            username="test-admin", email="test@example.com", password="test-password"
+        )
+        self.client.force_login(user)
+        changelist = reverse("admin:devices_device_changelist")
+        response = self.client.get(
+            changelist,
+            {"q": "Hyderabad", "device_type__exact": "Server", "status__exact": "Offline"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            list(response.context["cl"].queryset.values_list("device_id", flat=True)),
+            ["NP-SRV-HYD-01"],
+        )
+        self.assertEqual(self.client.get(reverse("admin:devices_device_add")).status_code, 200)
